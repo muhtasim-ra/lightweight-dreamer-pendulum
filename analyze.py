@@ -177,8 +177,7 @@ def robustness(logdir, out, md):
         for key in order(set(d["size"])):
             s = d[d["size"] == key].groupby("level")["return"]; m, sd = s.mean(), s.std().fillna(0)
             a.plot(m.index, m.values, marker="o", markersize=5, color=COLOR[key], label=LABEL[key])
-            a.fill_between(m.index, m - sd, m + sd, color=COLOR[key], alpha=0.12, linewidth=0)
-        a.set(xlabel=xl, ylabel="Return", title=kind.capitalize())
+        a.set(xlabel=xl, ylabel="Mean return (seeds × 10 episodes)", title=kind.capitalize())
         if sc == "log": a.set_xscale("log", base=2)
         if sc == "symlog": a.set_xscale("symlog", linthresh=0.01)
     ax[0].legend(fontsize=7)
