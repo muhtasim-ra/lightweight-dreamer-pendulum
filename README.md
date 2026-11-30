@@ -35,6 +35,28 @@ python plot.py --match H15 sac --out main.png
 
 Use `--env Pendulum-v1` for the classic swing-up task. A GPU is recommended (about 1 hour per Dreamer run at batch 50 x 50; on CPU, `--batch 16 --seq_len 32` is faster).
 
+## Extended experiments
+
+Four follow-up studies, all run by one notebook ([`kaggle_run_all.ipynb`](kaggle_run_all.ipynb)) or one command:
+
+| Study | Question | How |
+|---|---|---|
+| **Compression** | How small can the world model get before control breaks? | `--size tiny/small/medium/base` (15k to 990k parameters, 65x range); return, training cost and CPU inference latency vs size |
+| **Sample efficiency** | How much environment data does each agent need? | Steps to first reach return ≥ 950, area under the learning curve; InvertedPendulum and Pendulum-v1 swing-up, vs SAC |
+| **Robustness** | Does a policy trained in imagination survive conditions it never saw? | `robustness.py`: pole mass ×0.25 to ×8, observation noise, action delay, random pushes; Dreamer sizes vs SAC |
+| **Imagination diagnostics** | How far ahead is the learned model accurate? | `imagination.py`: open-loop prediction error vs horizon k, real vs imagined trajectories |
+| **Pixels** | Does the same agent learn from images, as in the paper? | `--pixels`: 64×64 rendered frames with the paper's CNN encoder/decoder |
+
+```bash
+python experiments.py --stage core     # size sweep x 3 seeds + SAC        (~5-6 h on Kaggle 2xT4)
+python experiments.py --stage extra    # pixels + Pendulum-v1               (~5-6 h)
+python experiments.py --stage eval     # robustness, imagination, figures   (~30 min)
+```
+
+Runs go in parallel (`--parallel 4`, spread over all GPUs) and are resumable: finished runs are skipped.
+`analyze.py` writes every figure plus `RESULTS.md` (tables) to `results/extended/`.
+Set `MUJOCO_GL=egl` (or `osmesa`) for the pixel runs.
+
 ## Differences from the paper
 
 - Vector observations with MLP encoder/decoder, no action repeat.
@@ -48,6 +70,11 @@ Use `--env Pendulum-v1` for the classic swing-up task. A GPU is recommended (abo
 | `dreamer.py` | The full Dreamer agent; logs to `runs/*.csv` |
 | `sac_baseline.py` | SAC baseline (Stable-Baselines3), same CSV format |
 | `plot.py` | Learning curves, mean ± std over seeds |
+| `experiments.py` | Runs all extended experiments in parallel, resumable |
+| `robustness.py` | Tests trained agents under changed mass, noise, delay and pushes |
+| `imagination.py` | Measures world-model prediction error vs imagination horizon |
+| `analyze.py` | All extended figures and `RESULTS.md` tables |
+| `kaggle_run_all.ipynb` | One-click Kaggle notebook for everything |
 | `results/` | Plots from our runs |
 
 ## Credits
