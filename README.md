@@ -52,7 +52,7 @@ Use `--env Pendulum-v1` for the classic swing-up task. A GPU is recommended (abo
 
 ## Credits
 
-Course project for **CSE465** by **Md. Mohin Al Hasan**, with help from Arittro. Based on the Dreamer paper by Danijar Hafner, Timothy Lillicrap, Jimmy Ba and Mohammad Norouzi.
+Course project for **CSE465** by Arittro. Based on the Dreamer paper by Danijar Hafner, Timothy Lillicrap, Jimmy Ba and Mohammad Norouzi.
 
 ## License
 
