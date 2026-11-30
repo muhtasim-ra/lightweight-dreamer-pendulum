@@ -1,0 +1,43 @@
+"""SAC baseline (Stable-Baselines3) logging the same CSV format as dreamer.py.
+  python sac_baseline.py --env InvertedPendulum-v4 --steps 100000 --seed 0
+"""
+import argparse, csv, os, time
+import numpy as np, gymnasium as gym
+from stable_baselines3 import SAC
+from stable_baselines3.common.callbacks import BaseCallback
+
+
+class EvalCSV(BaseCallback):
+    def __init__(self, env_id, every, episodes, path, seed):
+        super().__init__(); self.env = gym.make(env_id); self.every, self.episodes, self.seed = every, episodes, seed
+        self.f = open(path, "w", newline=""); self.w = csv.writer(self.f); self.t0 = time.time()
+        self.w.writerow(["step", "eval_return", "train_return", "wall_time_s"])
+
+    def _on_step(self):
+        if self.num_timesteps % self.every == 0:
+            total = 0.0
+            for ep in range(self.episodes):
+                obs, _ = self.env.reset(seed=self.seed + 1000 + ep); done = False
+                while not done:
+                    a, _ = self.model.predict(obs, deterministic=True)
+                    obs, r, term, trunc, _ = self.env.step(a); total += r; done = term or trunc
+            ev = total / self.episodes
+            buf = [e["r"] for e in self.model.ep_info_buffer]
+            self.w.writerow([self.num_timesteps, ev, np.mean(buf[-10:]) if buf else 0.0, round(time.time() - self.t0, 1)])
+            self.f.flush(); print(f"step {self.num_timesteps:>7} | eval {ev:8.1f}")
+        return True
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--env", default="InvertedPendulum-v4")
+    p.add_argument("--steps", type=int, default=100_000)
+    p.add_argument("--eval_every", type=int, default=5_000)
+    p.add_argument("--eval_episodes", type=int, default=5)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--logdir", default="runs")
+    a = p.parse_args()
+    os.makedirs(a.logdir, exist_ok=True)
+    model = SAC("MlpPolicy", a.env, seed=a.seed, verbose=0)
+    model.learn(a.steps, callback=EvalCSV(a.env, a.eval_every, a.eval_episodes,
+                                          os.path.join(a.logdir, f"sac_{a.env}_s{a.seed}.csv"), a.seed))
