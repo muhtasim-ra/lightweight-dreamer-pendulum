@@ -132,7 +132,7 @@ def compression_and_efficiency(runs, env, out, md):
         ax[1].legend(fontsize=8)
     ax[1].set(xscale="log", xlabel="Dreamer parameters (log scale)", ylabel="Final return (last 4 evals)",
               title="Return vs model size (dots = seeds)")
-    ax[2].plot(x, [r["spu"] for r in dr], color=COLOR["base"], marker="o", markersize=8, label="Train time per update (ms, GPU)")
+    ax[2].plot(x, [r["spu"] for r in dr], color=COLOR["base"], marker="o", markersize=8, label="Train time per update (ms, training device)")
     if not all(np.isnan(r["lat"]) for r in dr):
         ax[2].plot(x, [r["lat"] for r in dr], color=COLOR["pixels"], marker="s", markersize=8,
                    label="Policy step on 1 CPU thread (ms)")
