@@ -13,10 +13,10 @@ Writes runs/robustness.csv with one row per (agent, seed, perturbation, level).
 import argparse, collections, csv, glob, json, os, re
 import numpy as np, gymnasium as gym, torch
 
-LEVELS = dict(mass=[0.25, 0.5, 1.0, 2.0, 4.0, 8.0],
-              noise=[0.0, 0.01, 0.03, 0.1, 0.3],
-              delay=[0, 1, 2, 3, 5],
-              push=[0.0, 5.0, 10.0, 20.0, 40.0])
+LEVELS = dict(mass=[0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0],
+              noise=[0.0, 0.01, 0.02, 0.03, 0.05, 0.1, 0.3],
+              delay=[0, 1, 2, 3],
+              push=[0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0])
 
 
 class ObsNoise(gym.ObservationWrapper):
