@@ -53,7 +53,7 @@ if __name__ == "__main__":
     a = p.parse_args()
     torch.set_num_threads(1)
     out = open(os.path.join(a.logdir, "imagination.csv"), "w", newline=""); w = csv.writer(out)
-    w.writerow(["agent", "size", "pixels", "seed", "k", "obs_mse", "reward_abs_err", "n"])
+    w.writerow(["agent", "env", "size", "pixels", "seed", "k", "obs_mse", "reward_abs_err", "n"])
     for meta_path in sorted(glob.glob(os.path.join(a.logdir, "dreamer_*.json"))):
         meta = json.load(open(meta_path)); base = meta_path[:-5]
         ck = f"{base}_{a.checkpoint}.pt"
@@ -80,7 +80,7 @@ if __name__ == "__main__":
             if i == len(starts) // 2:   # keep one example for the figures
                 ex = dict(real=real, imagined=po, real_r=R[s + a.context: s + a.context + a.horizon], imagined_r=pr)
         for k in range(a.horizon):
-            w.writerow([f"Dreamer-{meta['size']}", meta["size"], cfg.pixels, cfg.seed, k + 1,
+            w.writerow([f"Dreamer-{meta['size']}", cfg.env, meta["size"], cfg.pixels, cfg.seed, k + 1,
                         se[k] / len(starts), re_[k] / len(starts), len(starts)])
         out.flush()
         np.savez_compressed(os.path.join(a.logdir, f"imagination_{meta['name']}.npz"), **ex)

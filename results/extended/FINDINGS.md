@@ -1,4 +1,4 @@
-# Findings: core stage (InvertedPendulum-v4, 30k steps, 3 seeds per agent)
+# Findings (InvertedPendulum-v4 30k steps, Pendulum-v1 20k steps, pixels 50k steps; 3 seeds per agent)
 
 Full tables: [RESULTS.md](RESULTS.md). Dreamer runs on a Kaggle T4, SAC on CPU.
 
@@ -40,14 +40,31 @@ Mean return (3 seeds × 10 episodes), conditions never seen in training:
 
 | Model | MSE k=1 | k=5 | k=15 (training horizon) | k=50 |
 |---|---|---|---|---|
-| tiny | 0.008 | 0.209 | 0.646 | 1.23 |
-| small | 0.014 | 0.126 | 0.633 | 1.07 |
-| medium | 0.003 | 0.011 | 0.328 | 1.34 |
-| base | 0.004 | 0.010 | 0.427 | 1.47 |
+| tiny | 0.009 | 0.220 | 0.753 | 1.14 |
+| small | 0.019 | 0.126 | 0.660 | 1.12 |
+| medium | 0.004 | 0.012 | 0.319 | 1.31 |
+| base | 0.004 | 0.014 | 0.436 | 1.50 |
 
 - Medium/base are **about 15–20× more accurate than tiny/small over the first 5 steps**, and their reward predictions are 2–3× more accurate.
 - Every model drifts badly by the training horizon H=15 (example: `fig_imagination_example.png`, where the imagined pole falls while the real one stays up). This is a likely cause of Dreamer's oscillating returns, and it suggests that a shorter horizon or model ensembles would be worth trying next.
 
+## 4. Pixels: works, but only on 1 of 3 seeds
+
+- From 64×64 camera frames (5.5M parameters, CNN as in the paper), seed 2 balanced the pole for the full 1000 steps at 15k steps and ended at 557. Seeds 0 and 1 never got past about 30.
+- The difference is visible in the world model. On the failing seeds the image reconstruction loss plateaued at about 2 and never modelled the thin pole well. On the successful seed it fell to 0.2. **Pixel success depends on whether the representation captures the pole.** That is a known failure mode of reconstruction-based world models when the task-relevant object is small.
+- When it works, imagination in pixel space stays visually accurate for about 20 steps before the imagined pole starts to tilt (`fig_imagination_pixels.png`).
+- Cost: about 8.5 h per pixel run on a T4, against about 1 h for state-based runs.
+
+## 5. Second task, Pendulum-v1 swing-up: SAC is far ahead
+
+| Agent | Seeds reaching ≥ −250 | Mean steps to ≥ −250 | Final return |
+|---|---|---|---|
+| SAC | 3/3 | 4,300 | −175 ± 23 |
+| Dreamer-base | 3/3 | 13,000 | −572 ± 78 |
+| Dreamer-small | 0/3 | n/a | −936 ± 328 |
+
+- Dreamer-base does reach the swing-up solution (about −200) on every seed, but it needs 3× more data than SAC and does not hold it. The small model never solves it. This harder task shows the limit of compression more clearly than InvertedPendulum does.
+
 ## Caveats
 - 3 seeds. Dreamer's evaluation return is bimodal (either about 1000 or under 300), so "final return" is noisy. The share of evaluations ≥950 is a fairer stability measure.
-- Pending: pixels and Pendulum-v1 (extra stage).
+- Robustness tests cover state-based InvertedPendulum agents only.

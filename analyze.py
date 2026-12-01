@@ -200,6 +200,8 @@ def imagination(logdir, out, md):
     path = os.path.join(logdir, "imagination.csv")
     if not os.path.exists(path): return
     df = pd.read_csv(path)
+    if "env" in df.columns:
+        df = df[df.env == "InvertedPendulum-v4"]
     fig, ax = plt.subplots(1, 2, figsize=(11, 3.8))
     for pix in [False, True]:
         d = df[df.pixels == pix]
