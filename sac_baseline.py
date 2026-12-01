@@ -36,16 +36,18 @@ if __name__ == "__main__":
     p.add_argument("--eval_episodes", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--logdir", default="runs")
+    p.add_argument("--net", type=int, default=None, help="hidden width of SAC's 2-layer nets (default 256)")
     a = p.parse_args()
     os.makedirs(a.logdir, exist_ok=True)
-    model = SAC("MlpPolicy", a.env, seed=a.seed, verbose=0)
-    name = f"sac_{a.env}_s{a.seed}"
+    kw = dict(policy_kwargs=dict(net_arch=[a.net, a.net])) if a.net else {}
+    model = SAC("MlpPolicy", a.env, seed=a.seed, verbose=0, **kw)
+    name = f"sac_{a.env}{f'_net{a.net}' if a.net else ''}_s{a.seed}"
     t0 = time.time()
     model.learn(a.steps, callback=EvalCSV(a.env, a.eval_every, a.eval_episodes,
                                           os.path.join(a.logdir, name + ".csv"), a.seed))
     model.save(os.path.join(a.logdir, name + "_final.zip"))   # used by robustness.py
     n_params = sum(p.numel() for p in model.policy.parameters())
     with open(os.path.join(a.logdir, name + ".json"), "w") as f:   # written last: marks a finished run
-        json.dump(dict(name=name, env=a.env, size="sac", seed=a.seed, steps=a.steps, pixels=False,
+        json.dump(dict(name=name, env=a.env, size=f"sac-{a.net}" if a.net else "sac", seed=a.seed, steps=a.steps, pixels=False,
                        params=dict(total=n_params, actor=sum(p.numel() for p in model.actor.parameters())),
                        wall_time_s=round(time.time() - t0, 1)), f, indent=1)

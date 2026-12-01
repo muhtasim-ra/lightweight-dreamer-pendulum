@@ -29,6 +29,22 @@ def jobs(stage):
             J.append(f"dreamer.py --env Pendulum-v1 --steps 20000 --prefill 2000 --eval_every 1000 --seed {s}")
             J.append(f"sac_baseline.py --env Pendulum-v1 --steps 20000 --eval_every 1000 --seed {s}")
             J.append(f"dreamer.py --env Pendulum-v1 --size small --steps 20000 --prefill 2000 --eval_every 1000 --seed {s}")
+    if stage == "fixes":
+        P = "--env Pendulum-v1 --steps 20000 --prefill 2000 --eval_every 1000"
+        # 1) swing-up size sweep to 5 seeds (small/base seeds 0-2 already exist from the extra stage)
+        for size, seeds in [("tiny", range(5)), ("medium", range(5)), ("small", [3, 4]), ("base", [3, 4])]:
+            for s in seeds:
+                J.append(f"dreamer.py {P} --size {size} --seed {s}")
+        # 2) InvertedPendulum medium and base to 5 seeds
+        for size in ["medium", "base"]:
+            for s in [3, 4]:
+                J.append(f"dreamer.py --size {size} --seed {s}")
+        # 3) horizon test: H=5 vs the default H=15 (base, 5 seeds)
+        for s in range(5):
+            J.append(f"dreamer.py --horizon 5 --seed {s}")
+        for s in [3, 4]:
+            J.append(f"sac_baseline.py --steps 30000 --eval_every 2500 --seed {s}")
+            J.append(f"sac_baseline.py --env Pendulum-v1 --steps 20000 --eval_every 1000 --seed {s}")
     return J
 
 
@@ -37,7 +53,8 @@ def run_name(cmd):
     args = cmd.split()
     if args[0] == "sac_baseline.py":
         env = args[args.index("--env") + 1] if "--env" in args else "InvertedPendulum-v4"
-        return f"sac_{env}_s{args[args.index('--seed') + 1]}"
+        net = f"_net{args[args.index('--net') + 1]}" if "--net" in args else ""
+        return f"sac_{env}{net}_s{args[args.index('--seed') + 1]}"
     import dreamer
     cfg = dreamer.parse_cfg(args[1:])
     return dreamer.run_name(cfg)
@@ -77,7 +94,7 @@ def run_parallel(todo, parallel, logdir, gpus, max_hours):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--stage", default="all", choices=["core", "extra", "eval", "all"])
+    p.add_argument("--stage", default="all", choices=["core", "extra", "fixes", "eval", "all"])
     p.add_argument("--parallel", type=int, default=4, help="runs at the same time")
     p.add_argument("--logdir", default="runs")
     p.add_argument("--dry", action="store_true")

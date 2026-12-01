@@ -93,11 +93,11 @@ def agents(logdir, which):
         if meta.get("pixels") or "InvertedPendulum" not in meta.get("env", ""):
             continue
         base = meta_path[:-5]
-        if meta["size"] == "sac":
+        if meta["size"].startswith("sac"):
             from stable_baselines3 import SAC
             if not os.path.exists(base + "_final.zip"): continue
             model = SAC.load(base + "_final.zip", device="cpu")
-            yield "SAC", "sac", meta["seed"], meta["env"], (lambda o, f, m=model: m.predict(o, deterministic=True)[0]), (lambda: None)
+            yield ("SAC" if meta["size"] == "sac" else f"SAC-{meta['size'][4:]}"), meta["size"], meta["seed"], meta["env"], (lambda o, f, m=model: m.predict(o, deterministic=True)[0]), (lambda: None)
         elif os.path.exists(f"{base}_{which}.pt") and re.search(r"_H15_", meta["name"]) and "novalue" not in meta["name"]:
             agent, cfg = load_agent(f"{base}_{which}.pt", "cpu")
             yield (f"Dreamer-{meta['size']}", meta["size"], meta["seed"], meta["env"],

@@ -57,7 +57,7 @@ if __name__ == "__main__":
     for meta_path in sorted(glob.glob(os.path.join(a.logdir, "dreamer_*.json"))):
         meta = json.load(open(meta_path)); base = meta_path[:-5]
         ck = f"{base}_{a.checkpoint}.pt"
-        if not os.path.exists(ck) or "novalue" in meta["name"]:
+        if not os.path.exists(ck) or "novalue" in meta["name"] or "_H15_" not in meta["name"]:
             continue
         agent, cfg = load_agent(ck, "cpu")
         env = make_env(cfg.env, cfg.pixels)

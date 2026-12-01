@@ -13,9 +13,11 @@ import matplotlib.pyplot as plt
 
 SIZE_ORDER = ["tiny", "small", "medium", "base"]
 # sizes are ordered magnitudes -> one hue, light to dark; baselines get distinct categorical hues
-COLOR = dict(tiny="#9cc5f2", small="#5c9fe8", medium="#257de0", base="#0b4a94", sac="#f47230", pixels="#00a888")
-LABEL = dict(tiny="Dreamer-tiny", small="Dreamer-small", medium="Dreamer-medium", base="Dreamer-base",
-             sac="SAC", pixels="Dreamer-pixels")
+COLOR = {"tiny": "#9cc5f2", "small": "#5c9fe8", "medium": "#257de0", "base": "#0b4a94", "sac": "#f47230",
+         "pixels": "#00a888", "sac-64": "#f2a600", "sac-32": "#e24d8b", "H5": "#6a4ce2"}
+LABEL = {"tiny": "Dreamer-tiny", "small": "Dreamer-small", "medium": "Dreamer-medium", "base": "Dreamer-base",
+         "sac": "SAC", "pixels": "Dreamer-pixels", "sac-64": "SAC-64 (small nets)", "sac-32": "SAC-32 (tiny nets)",
+         "H5": "Dreamer-base, H=5"}
 THRESH = {"InvertedPendulum-v4": 950, "Pendulum-v1": -250}
 plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "grid.alpha": 0.25,
                      "font.size": 9, "axes.titlesize": 10, "legend.frameon": False, "lines.linewidth": 2})
@@ -30,6 +32,8 @@ def load_runs(logdir):
         key = "pixels" if meta.get("pixels") else meta["size"]
         if "_custom-" in meta["name"] or "_ts" in meta["name"]:
             continue
+        if meta["name"].startswith("dreamer") and "_H15_" not in meta["name"]:
+            continue  # other horizons are handled by horizon()
         runs.append(dict(meta=meta, df=pd.read_csv(csv), key=key, env=meta["env"], seed=meta["seed"]))
     return runs
 
@@ -59,7 +63,7 @@ def curve(ax, rs, key):
 
 
 def order(keys):
-    return [k for k in SIZE_ORDER + ["pixels", "sac"] if k in keys]
+    return [k for k in SIZE_ORDER + ["pixels", "sac-32", "sac-64", "sac"] if k in keys]
 
 
 @__import__("functools").lru_cache(None)
@@ -107,7 +111,7 @@ def compression_and_efficiency(runs, env, out, md):
         fin = [final_return(r["df"]) for r in rs]; st = [steps_to(r["df"], thr) for r in rs]
         auc = [r["df"]["eval_return"].mean() for r in rs]
         p = rs[0]["meta"]["params"]
-        lat = latency_ms(ckpt(rs[0]), "sac" if k == "sac" else "dreamer") if ckpt(rs[0]) else np.nan
+        lat = latency_ms(ckpt(rs[0]), "sac" if k.startswith("sac") else "dreamer") if ckpt(rs[0]) else np.nan
         rows.append(dict(key=k, n=len(rs), params=p["total"], world=p.get("world", np.nan),
                          actor=p.get("actor", np.nan), fin_m=np.mean(fin), fin_s=np.std(fin), fin=fin,
                          st=st, st_m=np.nanmean(st) if not np.all(np.isnan(st)) else np.nan,
@@ -120,7 +124,7 @@ def compression_and_efficiency(runs, env, out, md):
     for k in keys: curve(ax[0], g[k], k)
     ax[0].set(xlabel="Environment steps", ylabel="Eval return", title=f"Learning curves ({env})")
     ax[0].legend(fontsize=8)
-    dr = [r for r in rows if r["key"] != "sac"]
+    dr = [r for r in rows if not r["key"].startswith("sac")]
     x = [r["params"] for r in dr]
     ax[1].plot(x, [r["fin_m"] for r in dr], color=COLOR["base"], marker="o", markersize=8)
     for r in dr:
@@ -273,6 +277,32 @@ def pixels(runs, out, md):
     md.append(f"- Wall time per run: {np.mean([r['meta']['wall_time_s'] for r in rs]) / 60:.0f} min. Figure: `fig_pixels.png`.")
 
 
+def horizon(logdir, out, md):
+    """H=5 vs H=15 (base, InvertedPendulum): does a shorter imagination horizon make Dreamer more stable?"""
+    rows = {}
+    for h in [5, 15]:
+        fs = sorted(glob.glob(os.path.join(logdir, f"dreamer_InvertedPendulum-v4_H{h}_s*.csv")))
+        fs = [f for f in fs if os.path.exists(f[:-4] + ".json")]
+        if fs: rows[h] = [pd.read_csv(f) for f in fs]
+    if 5 not in rows or 15 not in rows: return
+    fig, ax = plt.subplots(figsize=(6, 3.8))
+    md.append("\n## Imagination horizon: H=5 vs H=15 (Dreamer-base, InvertedPendulum-v4)\n")
+    md.append("| Horizon | Seeds | Seeds reaching ≥950 | Mean steps to ≥950 | Share of evals ≥950 after 15k (per seed) | Final return |")
+    md.append("|---|---|---|---|---|---|")
+    for h, dfs in rows.items():
+        key = "H5" if h == 5 else "base"
+        n = min(len(d) for d in dfs); x = dfs[0]["step"].values[:n]; y = np.stack([d["eval_return"].values[:n] for d in dfs])
+        ax.plot(x, y.mean(0), color=COLOR[key], label=f"H={h} (n={len(dfs)})")
+        ax.fill_between(x, y.mean(0) - y.std(0), y.mean(0) + y.std(0), color=COLOR[key], alpha=0.15, linewidth=0)
+        st = [steps_to(d, 950) for d in dfs]; share = [(d[d.step > 15000].eval_return >= 950).mean() for d in dfs]
+        fin = [final_return(d) for d in dfs]
+        md.append(f"| H={h} | {len(dfs)} | {int(np.sum(~np.isnan(st)))}/{len(dfs)} | {fmt(np.nanmean(st)) if not np.all(np.isnan(st)) else 'n/a'} | "
+                  f"{np.mean(share):.0%} ({', '.join(f'{v:.0%}' for v in share)}) | {fmt(np.mean(fin), np.std(fin))} |")
+    ax.set(xlabel="Environment steps", ylabel="Eval return", title="Imagination horizon")
+    ax.legend(fontsize=8); fig.tight_layout(); fig.savefig(os.path.join(out, "fig_horizon.png"), dpi=200); plt.close(fig)
+    md.append("\nFigure: `fig_horizon.png`.")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--logdir", default="runs"); p.add_argument("--out", default="results/extended")
@@ -283,6 +313,7 @@ if __name__ == "__main__":
     for env in sorted({r["env"] for r in runs}, key=lambda e: e != "InvertedPendulum-v4"):
         compression_and_efficiency(runs, env, a.out, md)
     pixels(runs, a.out, md)
+    horizon(a.logdir, a.out, md)
     robustness(a.logdir, a.out, md)
     imagination(a.logdir, a.out, md)
     open(os.path.join(a.out, "RESULTS.md"), "w").write("\n".join(md) + "\n")
