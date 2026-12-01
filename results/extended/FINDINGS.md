@@ -16,25 +16,22 @@ Full tables: [RESULTS.md](RESULTS.md). Dreamer runs on a Kaggle T4, SAC on CPU.
 - **Medium (4× smaller) learns as fast as base** (15.8k vs 16.7k steps, all seeds), but holds the solution less often. Size mainly buys *stability*, not learning speed.
 - **Training time barely depends on size** (0.26 s per update for tiny vs 0.32 s for base on GPU). The sequential RSSM loop, not the parameter count, is the bottleneck. Inference does get cheaper: 0.53 → 0.24 ms per action on one CPU thread.
 
-## 2. Robustness: Dreamer degrades more gracefully than SAC under noise and pushes
+## 2. Robustness: working Dreamer policies degrade more gracefully, but SAC is more reliable
 
-Mean return (3 seeds × 10 episodes), conditions never seen in training:
+Per-seed mean return over 10 episodes, under conditions never seen in training (`robustness.csv` = Dreamer best checkpoint, `robustness_final.csv` = final checkpoint):
 
-| Condition | Dreamer-medium | Dreamer-base | SAC |
+| Condition | Dreamer best ckpt (medium+base, 6 seeds) | Dreamer final ckpt, seeds at 1000 nominally (3 of 6) | SAC final (3 seeds) |
 |---|---|---|---|
-| Observation noise σ=0.05 | 861 | 947 | 513 |
-| Observation noise σ=0.1 | 407 | 377 | 70 |
-| Push 15 N | 673 | 583 | 304 |
-| Push 20 N | 425 | 213 | 125 |
-| Pole mass ×8 | 1000 | 730 | 1000 |
-| Pole mass ×16 | 1000 | 726 | 755 |
-| Action delay 1 step | 13 | 7 | 17 |
+| Obs noise σ=0.05 | 658–1000 (median 924) | 882, 1000, 1000 | 161, 686, 691 |
+| Obs noise σ=0.1 | 109–970 | 112, 132, 862 | 40, 60, 110 |
+| Push 20 N | 92–682 (median 274) | 258, 271, 362 | 96, 100, 180 |
+| Action delay 1 step | 4–16 | 8, 9, 18 | 9–33 |
+| Mean over all perturbed settings | medium 595, base 540 | medium 227, base 444 (all seeds) | 510 |
 
-- Under sensor noise Dreamer keeps **5–6× more return than SAC** at σ=0.1. A plausible reason is that the recurrent latent state filters noisy observations over time, while SAC acts on each raw observation.
-- Under pushes, Dreamer-medium keeps **2–3× more return** at 15–20 N.
-- **Every agent fails with even one step of action delay.** This is a shared weakness and an honest limitation to report.
-- Mean over all perturbed settings: medium 595, base 540, SAC 510, small 480, tiny 464.
-- Caveat: Dreamer is tested at its best checkpoint, because its evaluation return oscillates. SAC is tested at its final one, which is stable at 1000.
+- Working Dreamer policies tend to degrade more gracefully under noise and pushes than SAC.
+- But only half of Dreamer's final policies still work at nominal conditions, so over all seeds SAC is the more reliable agent.
+- Every agent fails with one step of action delay.
+- With 3 seeds, bootstrap 95% intervals overlap for most conditions: these are trends, not established effects.
 
 ## 3. Imagination diagnostics: the model is accurate for about 5–10 steps
 
