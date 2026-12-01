@@ -112,7 +112,8 @@ if __name__ == "__main__":
         else:
             todo.append((cmd, name))
     # longest jobs first so the parallel slots stay busy
-    todo.sort(key=lambda j: (0 if "--pixels" in j[0] else 1 if "dreamer" in j[0] and "Pendulum-v1" not in j[0] else 2))
+    if a.stage != "fixes":  # the fixes stage keeps its priority order, so a time cut drops the least important runs
+        todo.sort(key=lambda j: (0 if "--pixels" in j[0] else 1 if "dreamer" in j[0] and "Pendulum-v1" not in j[0] else 2))
     print(f"{len(todo)} runs to do on {len(gpus)} GPU(s), {a.parallel} at a time")
     for cmd, name in todo:
         print("  python", cmd)
