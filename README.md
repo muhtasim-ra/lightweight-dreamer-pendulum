@@ -49,13 +49,16 @@ Four follow-up studies, all run by one notebook ([`kaggle_run_all.ipynb`](kaggle
 
 ```bash
 python experiments.py --stage core     # size sweep x 3 seeds + SAC        (~5-6 h on Kaggle 2xT4)
-python experiments.py --stage extra    # pixels + Pendulum-v1               (~5-6 h)
+python experiments.py --stage extra    # pixels + Pendulum-v1               (~10 h)
+python experiments.py --stage fixes    # swing-up size sweep, 5 seeds, H=5  (~7 h)
 python experiments.py --stage eval     # robustness, imagination, figures   (~30 min)
 ```
 
 Runs go in parallel (`--parallel 4`, spread over all GPUs) and are resumable: finished runs are skipped.
 `analyze.py` writes every figure plus `RESULTS.md` (tables) to `results/extended/`.
 Set `MUJOCO_GL=egl` (or `osmesa`) for the pixel runs.
+
+**Headline result:** on Pendulum-v1 swing-up, no Dreamer with ≤ 63k parameters solved the task (0/10 seeds), every Dreamer with ≥ 250k did (10/10). See [`results/extended/FINDINGS.md`](results/extended/FINDINGS.md).
 
 ## Differences from the paper
 
