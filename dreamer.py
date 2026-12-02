@@ -6,8 +6,10 @@ with the CNN encoder/decoder replaced by MLPs over the state vector.
 
   python dreamer.py --env InvertedPendulum-v4 --steps 100000 --seed 0
   python dreamer.py --horizon 7 --no_value          # ablation: no value model
+  python dreamer.py --size tiny                     # compression study (tiny/small/medium/base)
+  python dreamer.py --pixels --steps 50000          # learn from 64x64 rendered frames (CNN, as in the paper)
 """
-import argparse, csv, os, time
+import argparse, csv, json, os, time
 import numpy as np
 import torch, torch.nn as nn, torch.nn.functional as F
 import torch.distributions as td
@@ -19,8 +21,10 @@ class Replay:
     """Flat buffer of steps. Row t = (obs_t, action that led to obs_t, reward received at obs_t,
     is_first, is_terminal). Episode boundaries are marked with is_first, so chunks may cross
     episodes and the RSSM state is reset there (handles very short early episodes)."""
-    def __init__(self, obs_dim, act_dim, capacity):
-        self.o = np.zeros((capacity, obs_dim), np.float32)
+    def __init__(self, obs_shape, act_dim, capacity):
+        obs_shape = (obs_shape,) if isinstance(obs_shape, int) else tuple(obs_shape)
+        dtype = np.uint8 if len(obs_shape) == 3 else np.float32   # images are stored as uint8
+        self.o = np.zeros((capacity, *obs_shape), dtype)
         self.a = np.zeros((capacity, act_dim), np.float32)
         self.r = np.zeros((capacity,), np.float32)
         self.first = np.zeros((capacity,), np.float32)
@@ -52,6 +56,62 @@ def mlp(inp, out, hidden=200, layers=2, act=nn.ELU):
     return nn.Sequential(*mods)
 
 
+# Model-size presets for the compression study: (deter, stoch, hidden). "base" = paper sizes.
+SIZES = dict(base=(200, 30, 200), medium=(100, 16, 100), small=(50, 8, 50), tiny=(24, 4, 24))
+
+
+class ConvEncoder(nn.Module):
+    """Paper's image encoder: 4 conv layers (k4, s2), 64x64x3 -> 1024 (depth 32)."""
+    def __init__(self, depth=32):
+        super().__init__()
+        d = depth
+        self.net = nn.Sequential(nn.Conv2d(3, d, 4, 2), nn.ReLU(), nn.Conv2d(d, 2 * d, 4, 2), nn.ReLU(),
+                                 nn.Conv2d(2 * d, 4 * d, 4, 2), nn.ReLU(), nn.Conv2d(4 * d, 8 * d, 4, 2), nn.ReLU(),
+                                 nn.Flatten())
+        self.out_dim = 32 * d
+
+    def forward(self, obs):                     # obs: [..., 3, 64, 64] uint8
+        lead = obs.shape[:-3]
+        x = obs.reshape(-1, *obs.shape[-3:]).float() / 255.0 - 0.5
+        return self.net(x).reshape(*lead, -1)
+
+
+class ConvDecoder(nn.Module):
+    """Paper's image decoder: feature -> 1024 -> 4 transposed convs -> 64x64x3 mean image."""
+    def __init__(self, feat_dim, depth=32):
+        super().__init__()
+        d = depth
+        self.fc = nn.Linear(feat_dim, 32 * d)
+        self.net = nn.Sequential(nn.ConvTranspose2d(32 * d, 4 * d, 5, 2), nn.ReLU(),
+                                 nn.ConvTranspose2d(4 * d, 2 * d, 5, 2), nn.ReLU(),
+                                 nn.ConvTranspose2d(2 * d, d, 6, 2), nn.ReLU(), nn.ConvTranspose2d(d, 3, 6, 2))
+
+    def forward(self, feat):
+        lead = feat.shape[:-1]
+        x = self.fc(feat.reshape(-1, feat.shape[-1]))[:, :, None, None]
+        return self.net(x).reshape(*lead, 3, 64, 64)
+
+
+def image_target(obs):
+    return obs.float() / 255.0 - 0.5
+
+
+class PixelObs(gym.ObservationWrapper):
+    """Replace the state vector by a rendered 64x64 RGB frame (channels first, uint8)."""
+    def __init__(self, env):
+        super().__init__(env)
+        self.observation_space = gym.spaces.Box(0, 255, (3, 64, 64), np.uint8)
+
+    def observation(self, obs):
+        return np.ascontiguousarray(self.env.render().transpose(2, 0, 1))
+
+
+def make_env(env_id, pixels=False):
+    if pixels:
+        return PixelObs(gym.make(env_id, render_mode="rgb_array", width=64, height=64))
+    return gym.make(env_id)
+
+
 class RSSM(nn.Module):
     """Recurrent State-Space Model: deterministic h (GRU) + stochastic Gaussian s."""
     def __init__(self, act_dim, embed_dim, deter=200, stoch=30, hidden=200, min_std=0.1):
@@ -70,12 +130,12 @@ class RSSM(nn.Module):
         mean, std = x.chunk(2, -1)
         return mean, F.softplus(std) + self.min_std
 
-    def img_step(self, state, action):
+    def img_step(self, state, action, sample=True):
         """Prior p(s_t | h_t), h_t = f(h_{t-1}, s_{t-1}, a_{t-1}). Used for imagination."""
         x = self.inp(torch.cat([state["stoch"], action], -1))
         deter = self.gru(x, state["deter"])
         mean, std = self._dist_stats(self.prior_net(deter))
-        stoch = mean + std * torch.randn_like(std)
+        stoch = mean + std * torch.randn_like(std) if sample else mean
         return dict(mean=mean, std=std, stoch=stoch, deter=deter)
 
     def obs_step(self, state, action, embed, first):
@@ -106,9 +166,9 @@ class RSSM(nn.Module):
 
 class Actor(nn.Module):
     """Tanh-transformed Gaussian policy; rsample() gives reparameterized (analytic) gradients."""
-    def __init__(self, feat_dim, act_dim, init_std=5.0, min_std=1e-4, mean_scale=5.0):
+    def __init__(self, feat_dim, act_dim, init_std=5.0, min_std=1e-4, mean_scale=5.0, hidden=200):
         super().__init__()
-        self.net = mlp(feat_dim, 2 * act_dim, layers=3)
+        self.net = mlp(feat_dim, 2 * act_dim, hidden=hidden, layers=3)
         self.raw_init_std = np.log(np.exp(init_std) - 1)
         self.min_std, self.mean_scale = min_std, mean_scale
 
@@ -124,22 +184,35 @@ class Actor(nn.Module):
 # --------------------------------------------------------------------------- agent
 class Dreamer:
     def __init__(self, obs_dim, act_dim, act_scale, cfg, device):
-        self.cfg, self.device, self.act_dim = cfg, device, act_dim
+        self.cfg, self.device, self.act_dim, self.obs_dim = cfg, device, act_dim, obs_dim
         self.act_scale = torch.as_tensor(act_scale, device=device, dtype=torch.float32)
-        embed = 200
-        self.encoder = mlp(obs_dim, embed).to(device)
-        self.rssm = RSSM(act_dim, embed).to(device)
+        deter, stoch, hid = cfg.deter, cfg.stoch, cfg.hidden
+        if cfg.pixels:                                      # paper's CNN encoder/decoder
+            self.encoder = ConvEncoder(cfg.cnn_depth).to(device); embed = self.encoder.out_dim
+        else:                                               # lightweight MLP over the state vector
+            embed = hid; self.encoder = mlp(obs_dim, embed, hidden=hid).to(device)
+        self.rssm = RSSM(act_dim, embed, deter=deter, stoch=stoch, hidden=hid).to(device)
         fdim = self.rssm.deter + self.rssm.stoch
-        self.decoder = mlp(fdim, obs_dim).to(device)        # vector reconstruction (replaces CNN decoder)
-        self.reward = mlp(fdim, 1).to(device)
-        self.cont = mlp(fdim, 1).to(device)                 # predicts 1 - terminal (Pendulum-v4 terminates)
-        self.actor = Actor(fdim, act_dim, init_std=cfg.init_std).to(device)
-        self.critic = mlp(fdim, 1, layers=3).to(device)
+        self.decoder = (ConvDecoder(fdim, cfg.cnn_depth) if cfg.pixels else mlp(fdim, obs_dim, hidden=hid)).to(device)
+        self.reward = mlp(fdim, 1, hidden=hid).to(device)
+        self.cont = mlp(fdim, 1, hidden=hid).to(device)     # predicts 1 - terminal (Pendulum-v4 terminates)
+        self.actor = Actor(fdim, act_dim, init_std=cfg.init_std, hidden=hid).to(device)
+        self.critic = mlp(fdim, 1, hidden=hid, layers=3).to(device)
         self.world = nn.ModuleList([self.encoder, self.rssm, self.decoder, self.reward, self.cont])
         self.opt_model = torch.optim.Adam(self.world.parameters(), lr=cfg.model_lr, eps=1e-7)
         self.opt_actor = torch.optim.Adam(self.actor.parameters(), lr=cfg.actor_lr, eps=1e-7)
         self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=cfg.critic_lr, eps=1e-7)
         self.reset()
+
+    def n_params(self):
+        count = lambda m: sum(p.numel() for p in m.parameters())
+        return dict(world=count(self.world), actor=count(self.actor), critic=count(self.critic),
+                    total=count(self.world) + count(self.actor) + count(self.critic))
+
+    def save(self, path):
+        torch.save(dict(cfg=vars(self.cfg), obs_dim=self.obs_dim, act_scale=self.act_scale.cpu().numpy(),
+                        world=self.world.state_dict(), actor=self.actor.state_dict(),
+                        critic=self.critic.state_dict()), path)
 
     # ---- acting in the real environment (posterior filtering, as in the paper)
     def reset(self):
@@ -148,7 +221,8 @@ class Dreamer:
 
     @torch.no_grad()
     def act(self, obs, first, explore=True):
-        o = torch.as_tensor(obs, device=self.device, dtype=torch.float32)[None]
+        o = torch.as_tensor(obs, device=self.device)
+        o = (o if self.cfg.pixels else o.float())[None]
         f = torch.tensor([float(first)], device=self.device)
         self.state, _ = self.rssm.obs_step(self.state, self.prev_action, self.encoder(o), f)
         a = self.actor(RSSM.feat(self.state), deterministic=not explore)
@@ -164,7 +238,8 @@ class Dreamer:
         embed = self.encoder(batch["obs"])
         post, prior = self.rssm.observe(embed, batch["action"], batch["first"])
         feat = RSSM.feat(post)
-        rec_loss = F.mse_loss(self.decoder(feat), batch["obs"], reduction="none").sum(-1).mean()
+        target = image_target(batch["obs"]) if cfg.pixels else batch["obs"]
+        rec_loss = F.mse_loss(self.decoder(feat), target, reduction="none").flatten(2).sum(-1).mean()
         rew_loss = F.mse_loss(self.reward(feat).squeeze(-1), batch["reward"])
         cont_loss = F.binary_cross_entropy_with_logits(self.cont(feat).squeeze(-1), 1.0 - batch["term"])
         kl = td.kl_divergence(td.Normal(post["mean"], post["std"]), td.Normal(prior["mean"], prior["std"])).sum(-1)
@@ -217,6 +292,27 @@ def lambda_return(rewards, values, discount, lam):
     return torch.stack(out[::-1], 0)                                   # [H, N]
 
 
+def load_agent(path, device="cpu"):
+    """Rebuild a trained agent from a checkpoint written by Dreamer.save()."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    cfg = argparse.Namespace(**ck["cfg"])
+    agent = Dreamer(ck["obs_dim"], len(ck["act_scale"]), ck["act_scale"], cfg, device)
+    agent.world.load_state_dict(ck["world"]); agent.actor.load_state_dict(ck["actor"])
+    agent.critic.load_state_dict(ck["critic"])
+    return agent, cfg
+
+
+def run_name(cfg):
+    tags = [f"H{cfg.horizon}"]
+    if cfg.size != "base" or cfg.custom_size: tags.append(f"{cfg.size if not cfg.custom_size else 'custom'}"
+                                                           f"-d{cfg.deter}s{cfg.stoch}h{cfg.hidden}")
+    if cfg.pixels: tags.append("pixels")
+    if cfg.no_value: tags.append("novalue")
+    if cfg.train_steps != 100: tags.append(f"ts{cfg.train_steps}")
+    if cfg.tag: tags.append(cfg.tag)
+    return f"dreamer_{cfg.env}_{'_'.join(tags)}_s{cfg.seed}"
+
+
 # --------------------------------------------------------------------------- training loop
 def evaluate(agent, env, episodes, seed):
     total = 0.0
@@ -228,7 +324,7 @@ def evaluate(agent, env, episodes, seed):
     return total / episodes
 
 
-def main():
+def parse_cfg(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--env", default="InvertedPendulum-v4")
     p.add_argument("--steps", type=int, default=30_000)
@@ -248,25 +344,44 @@ def main():
     p.add_argument("--expl_noise", type=float, default=0.3)
     p.add_argument("--init_std", type=float, default=1.0)    # actor initial std (paper: 5; 5 failed on InvertedPendulum)
     p.add_argument("--no_value", action="store_true")
+    p.add_argument("--size", default="base", choices=list(SIZES))   # compression study presets
+    p.add_argument("--deter", type=int, default=None)               # override preset: GRU state size
+    p.add_argument("--stoch", type=int, default=None)               # override preset: stochastic latent size
+    p.add_argument("--hidden", type=int, default=None)              # override preset: MLP width
+    p.add_argument("--pixels", action="store_true")                 # learn from 64x64 frames instead of state
+    p.add_argument("--cnn_depth", type=int, default=32)
+    p.add_argument("--tag", default="")
+    p.add_argument("--device", default=None)
+    p.add_argument("--no_save", action="store_true")
     p.add_argument("--eval_every", type=int, default=2_500)
     p.add_argument("--eval_episodes", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--logdir", default="runs")
-    cfg = p.parse_args()
+    cfg = p.parse_args(argv)
+    d, s_, h = SIZES[cfg.size]
+    cfg.custom_size = any(v is not None for v in (cfg.deter, cfg.stoch, cfg.hidden))
+    cfg.deter, cfg.stoch, cfg.hidden = cfg.deter or d, cfg.stoch or s_, cfg.hidden or h
+    return cfg
+
+
+def main():
+    cfg = parse_cfg()
 
     np.random.seed(cfg.seed); torch.manual_seed(cfg.seed)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    env, eval_env = gym.make(cfg.env), gym.make(cfg.env)
-    obs_dim, act_dim = env.observation_space.shape[0], env.action_space.shape[0]
-    agent = Dreamer(obs_dim, act_dim, env.action_space.high, cfg, device)
-    replay = Replay(obs_dim, act_dim, capacity=cfg.steps + 1000)
+    device = cfg.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    env, eval_env = make_env(cfg.env, cfg.pixels), make_env(cfg.env, cfg.pixels)
+    obs_shape, act_dim = env.observation_space.shape, env.action_space.shape[0]
+    agent = Dreamer(obs_shape[0], act_dim, env.action_space.high, cfg, device)
+    replay = Replay(obs_shape, act_dim, capacity=cfg.steps + 1000)
 
-    name = f"dreamer_{cfg.env}_H{cfg.horizon}{'_novalue' if cfg.no_value else ''}_s{cfg.seed}"
+    name = run_name(cfg)
     os.makedirs(cfg.logdir, exist_ok=True)
     log = open(os.path.join(cfg.logdir, name + ".csv"), "w", newline=""); writer = csv.writer(log)
-    writer.writerow(["step", "eval_return", "train_return", "wall_time_s", "model_loss", "kl", "actor_loss", "critic_loss"])
-    n_params = sum(p.numel() for m in [agent.world, agent.actor, agent.critic] for p in m.parameters())
-    print(f"{name} | device={device} | params={n_params:,}")
+    writer.writerow(["step", "eval_return", "train_return", "wall_time_s", "model_loss", "kl", "actor_loss", "critic_loss",
+                     "rec_loss", "rew_loss"])
+    n_params = agent.n_params()
+    print(f"{name} | device={device} | params={n_params['total']:,} (world {n_params['world']:,})")
+    best, n_updates, update_time = -np.inf, 0, 0.0
 
     obs, _ = env.reset(seed=cfg.seed); agent.reset()
     replay.add(obs, np.zeros(act_dim), 0.0, 1.0, 0.0)
@@ -285,16 +400,28 @@ def main():
             replay.add(obs, np.zeros(act_dim), 0.0, 1.0, 0.0)
 
         if step >= cfg.prefill and step % cfg.train_every == 0:
+            tu = time.time()
             for _ in range(cfg.train_steps):
                 metrics = agent.train_step(replay.sample(cfg.batch, cfg.seq_len, device))
+            update_time += time.time() - tu; n_updates += cfg.train_steps
 
         if step % cfg.eval_every == 0:
             ev = evaluate(agent, eval_env, cfg.eval_episodes, cfg.seed)
             tr = float(np.mean(recent[-10:])) if recent else 0.0
             writer.writerow([step, ev, tr, round(time.time() - t0, 1), metrics.get("model"), metrics.get("kl"),
-                             metrics.get("actor"), metrics.get("critic")]); log.flush()
-            print(f"step {step:>7} | eval {ev:8.1f} | train {tr:8.1f} | {time.time() - t0:6.0f}s | {metrics}")
+                             metrics.get("actor"), metrics.get("critic"), metrics.get("rec"), metrics.get("rew")]); log.flush()
+            print(f"step {step:>7} | eval {ev:8.1f} | train {tr:8.1f} | {time.time() - t0:6.0f}s | {metrics}", flush=True)
+            if not cfg.no_save and ev >= best:            # keep the latest best-scoring policy
+                best = ev; agent.save(os.path.join(cfg.logdir, name + "_best.pt"))
     log.close()
+    if not cfg.no_save:
+        agent.save(os.path.join(cfg.logdir, name + "_final.pt"))
+    meta = dict(name=name, env=cfg.env, size=cfg.size, deter=cfg.deter, stoch=cfg.stoch, hidden=cfg.hidden,
+                pixels=cfg.pixels, seed=cfg.seed, steps=cfg.steps, params=n_params, device=device,
+                wall_time_s=round(time.time() - t0, 1), updates=n_updates,
+                sec_per_update=update_time / max(n_updates, 1), best_eval=float(best))
+    with open(os.path.join(cfg.logdir, name + ".json"), "w") as f:
+        json.dump(meta, f, indent=1)  # written last: its presence marks a finished run
 
 
 if __name__ == "__main__":
